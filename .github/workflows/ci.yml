@@ -47,7 +47,7 @@ jobs:
       - name: Verify Flyway migrations
         run: |
           docker compose exec -T db psql -U procureagent -d procureagent -v ON_ERROR_STOP=1 -c "SELECT version, success FROM flyway_schema_history ORDER BY installed_rank"
-          test "$(docker compose exec -T db psql -U procureagent -d procureagent -Atc "SELECT count(*) FROM flyway_schema_history WHERE version IN ('1','2','3','4','5','6','7','8') AND success")" = 8
+          test "$(docker compose exec -T db psql -U procureagent -d procureagent -Atc "SELECT count(*) FROM flyway_schema_history WHERE version IN ('1','2','3','4','5','6','7','8','9') AND success")" = 9
       - name: Authentication and membership smoke tests
         shell: pwsh
         run: |
@@ -63,6 +63,18 @@ jobs:
           ./scripts/verify-supplier.ps1
       - name: RFQ integration regression
         run: python3 scripts/verify-rfq.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: PostgreSQL budget lifecycle
+        env:
+          BUDGET_DB_TEST: 'true'
+          DATABASE_URL: jdbc:postgresql://localhost:5432/procureagent
+          DATABASE_USER: procureagent
+          DATABASE_PASSWORD: procureagent
+        run: mvn --batch-mode -Dtest=BudgetLifecycleTest test
       - name: Container logs
         if: failure()
         run: docker compose logs --no-color

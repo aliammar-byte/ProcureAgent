@@ -121,3 +121,74 @@ pq=post(pp+"/quotations",bt,dict(quote,lines=[dict(line,rfqLineId=partial["lines
 assert Decimal(str(pq["total"]))==Decimal("99")
 assert sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_id='{rfq['id']}' AND event_type='RFQPublished'")=="1"
 print("RFQ integration passed: permissions, eligibility, publication, deadlines, coverage, totals, versions, confidentiality, partial quantities and outbox")
+
+# Budget integration uses the awarded requisition above.
+rid=body["requisitionId"]
+budget=uid()
+small=uid()
+sql(f"""UPDATE requisitions SET cost_center='QA' WHERE id='{rid}';
+INSERT INTO budgets(id,organization_id,cost_center,fiscal_period,currency,allocated)
+VALUES ('{budget}','{org}','QA','2027','USD',1000),
+('{small}','{org}','QA','2026','USD',100);""")
+bp=f"/api/organizations/{org}/requisitions/{rid}/budget"
+def budget_call(action,token,key,payload=None,expected=200):
+    headers={"Content-Type":"application/json","Authorization":"Bearer "+token,"Idempotency-Key":key}
+    request=urllib.request.Request("http://localhost:8080"+bp+"/"+action,
+        data=json.dumps(payload).encode() if payload is not None else None,headers=headers,method="POST")
+    try:
+        with urllib.request.urlopen(request,timeout=15) as res:
+            status,data=res.status,res.read()
+    except urllib.error.HTTPError as res:
+        status,data=res.code,res.read()
+    assert status==expected,(action,status,expected,data)
+    return json.loads(data) if data else None
+budget_call("reserve",ot,uid(),dict(budgetId=budget),403)
+budget_call("reserve",o,uid(),dict(budgetId=small),409)
+from concurrent.futures import ThreadPoolExecutor
+key=uid()
+with ThreadPoolExecutor(max_workers=2) as pool:
+    results=list(pool.map(lambda _:budget_call("reserve",o,key,dict(budgetId=budget)),range(2)))
+assert results[0]==results[1]
+assert Decimal(str(results[0]["amount"]))==Decimal("237.6")
+assert sql(f"SELECT reservations FROM budgets WHERE id='{budget}'")=="237.6000"
+budget_call("reserve",o,key,dict(budgetId=small),409)
+budget_call("reserve",o,uid(),dict(budgetId=budget),409)
+budget_call("release",o,uid(),expected=409)
+sql(f"UPDATE requisitions SET status='REJECTED' WHERE id='{rid}'")
+release_key=uid()
+budget_call("release",o,release_key)
+budget_call("release",o,release_key)
+budget_call("release",o,uid(),expected=409)
+assert sql(f"SELECT reservations FROM budgets WHERE id='{budget}'")=="0.0000"
+assert sql(f"SELECT count(*) FROM budget_movements WHERE requisition_id='{rid}'")=="2"
+print("Budget reservation and release integration passed")
+
+# Two distinct awarded requisitions competing for a single insufficient budget.
+def awarded_fixture():
+    rbody=create()
+    r=post(root,o,rbody,201)
+    p=root+"/"+r["id"]
+    post(p+"/publish",o)
+    q=post(p+"/quotations",at,dict(quote,lines=[dict(line,rfqLineId=r["lines"][0]["id"])]),201)
+    sql(f"UPDATE rfqs SET submission_deadline=now()-interval '1 second' WHERE id='{r['id']}'")
+    post(p+"/close",o,expected=204)
+    post(p+"/evaluation",o,expected=204)
+    post(p+"/award",o,dict(quotationId=q["id"],version=q["version"],rationale="Complete compliant supplier offer"),201)
+    rid=rbody["requisitionId"]
+    sql(f"UPDATE requisitions SET cost_center='RACE' WHERE id='{rid}'")
+    return rid
+race_budget=uid()
+sql(f"INSERT INTO budgets(id,organization_id,cost_center,fiscal_period,currency,allocated) VALUES ('{race_budget}','{org}','RACE','2027','USD',300)")
+race_reqs=[awarded_fixture(),awarded_fixture()]
+def race_reserve(rid):
+    request=urllib.request.Request(f"http://localhost:8080/api/organizations/{org}/requisitions/{rid}/budget/reserve",
+        data=json.dumps(dict(budgetId=race_budget)).encode(),headers={"Content-Type":"application/json","Authorization":"Bearer "+o,"Idempotency-Key":uid()},method="POST")
+    try:
+        with urllib.request.urlopen(request,timeout=30) as res: return res.status
+    except urllib.error.HTTPError as res: return res.code
+with ThreadPoolExecutor(max_workers=2) as pool:
+    statuses=list(pool.map(race_reserve,race_reqs))
+assert sorted(statuses)==[200,409],statuses
+assert sql(f"SELECT reservations FROM budgets WHERE id='{race_budget}'")=="198.0000"
+assert sql(f"SELECT count(*) FROM budget_movements WHERE budget_id='{race_budget}'")=="1"
+print("Concurrent overspending prevention passed")
