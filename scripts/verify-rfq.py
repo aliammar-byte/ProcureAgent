@@ -1,0 +1,104 @@
+"""RFQ API regression against disposable Docker Compose PostgreSQL fixtures."""
+import datetime as dt
+import json
+import subprocess
+import urllib.request
+import urllib.error
+import uuid
+from decimal import Decimal
+
+def sql(statement):
+    return subprocess.check_output(["docker","compose","exec","-T","db","psql","-U","procureagent","-d","procureagent","-At","-v","ON_ERROR_STOP=1","-c",statement], text=True).strip()
+
+def call(method, path, token=None, body=None, expected=200):
+    headers = {"Content-Type":"application/json"}
+    if token: headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request("http://localhost:8080"+path, data=None if body is None else json.dumps(body).encode(), headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as res:
+            status, data = res.status, res.read()
+    except urllib.error.HTTPError as res:
+        status, data = res.code, res.read()
+    assert status == expected, (method,path,expected,status,data)
+    return json.loads(data) if data else None
+
+def register():
+    email = str(uuid.uuid4())+"@example.test"
+    user = call("POST","/api/auth/register",body=dict(email=email,password="LocalTestOnly!2026",organizationName="RFQ test",baseCurrency="USD",timezone="UTC"),expected=201)
+    return user, sql("SELECT id FROM app_users WHERE email='"+email+"'")
+
+owner, actor = register()
+a, aid = register()
+b, bid = register()
+outsider, oid = register()
+org = owner["organizationId"]
+root = "/api/organizations/"+org+"/rfqs"
+def uid(): return str(uuid.uuid4())
+def supplier(user):
+    sid = uid()
+    sql(f"""INSERT INTO suppliers(id,organization_id,legal_name,contact_email,category,country_code,status)
+    VALUES ('{sid}','{org}','{sid}','test@example.test','Office','US','ACTIVE');
+    INSERT INTO supplier_documents(id,organization_id,supplier_id,document_type,filename,content_type,content_sha256,content,expires_on,reviewed_at)
+    VALUES ('{uid()}','{org}','{sid}','REGISTRATION','fixture.pdf','application/pdf',repeat('0',64),decode('00','hex'),current_date+90,now());
+    INSERT INTO memberships(organization_id,user_id,role) VALUES ('{org}','{user}','SUPPLIER');
+    INSERT INTO supplier_accounts(organization_id,supplier_id,user_id) VALUES ('{org}','{sid}','{user}');""")
+    return sid
+sa,sb = supplier(aid),supplier(bid)
+def requisition():
+    rid=uid()
+    sql(f"""INSERT INTO requisitions(id,organization_id,reference,requester_id,justification,currency,status)
+    VALUES ('{rid}','{org}','{rid}','{actor}','Test','USD','SOURCING');
+    INSERT INTO requisition_lines(id,organization_id,requisition_id,description,quantity,unit,estimated_unit_cost)
+    VALUES ('{uid()}','{org}','{rid}','Monitor',2,'each',100);""")
+    return rid
+today=dt.datetime.now(dt.timezone.utc)
+def create(partial=False):
+    return dict(requisitionId=requisition(),submissionDeadline=(today+dt.timedelta(days=3)).isoformat(),allowPartial=partial,commercialTerms="Net 30",supplierIds=[sa,sb])
+def post(path,token,body=None,expected=200): return call("POST",path,token,body,expected)
+def get(path,token,expected=200): return call("GET",path,token,expected=expected)
+o,at,bt,ot=[u["token"] for u in (owner,a,b,outsider)]
+body=create()
+post(root,ot,body,403)
+post(root,o,dict(body,supplierIds=[sa,sa]),400)
+rfq=post(root,o,body,201)
+assert rfq["status"]=="DRAFT" and len(rfq["lines"])==1
+path=root+"/"+rfq["id"]
+get(path,ot,403)
+sql(f"UPDATE suppliers SET status='SUSPENDED' WHERE id='{sb}'")
+post(path+"/publish",o,expected=409)
+sql(f"UPDATE suppliers SET status='ACTIVE' WHERE id='{sb}'")
+assert post(path+"/publish",o)["status"]=="OPEN"
+post(path+"/publish",o,expected=409)
+assert get(path,at)["id"]==rfq["id"]
+line=dict(rfqLineId=rfq["lines"][0]["id"],quantity=2,unitPrice=100,discountRate=0.1,taxRate=0.1,taxInclusive=False)
+quote=dict(validUntil=(today+dt.timedelta(days=10)).date().isoformat(),deliveryDays=5,paymentTerms="Net 30",lines=[line])
+qp=path+"/quotations"
+post(qp,ot,quote,403)
+post(qp,o,quote,403)
+post(qp,at,dict(quote,validUntil=today.date().isoformat()),400)
+post(qp,at,dict(quote,lines=[line,line]),400)
+post(qp,at,dict(quote,lines=[dict(line,quantity=1)]),400)
+post(qp,at,dict(quote,lines=[dict(line,quantity=3)]),400)
+post(qp,at,dict(quote,lines=[dict(line,rfqLineId=uid())]),400)
+q=post(qp,at,quote,201)
+assert q["version"]==1 and Decimal(str(q["total"]))==Decimal("198")
+get(qp+"/"+q["id"],bt,403)
+get(qp,at,403)
+get(qp+"/"+q["id"],ot,403)
+q2=post(qp,at,dict(quote,lines=[dict(line,unitPrice=120)]),201)
+assert q2["id"]==q["id"] and q2["version"]==2
+assert sql(f"SELECT total FROM quotation_versions WHERE quotation_id='{q['id']}' AND version=1")=="198.0000"
+assert len(get(qp,o))==1
+sql(f"UPDATE suppliers SET status='SUSPENDED' WHERE id='{sa}'")
+post(qp,at,quote,409)
+sql(f"UPDATE suppliers SET status='ACTIVE' WHERE id='{sa}'")
+sql(f"UPDATE rfqs SET submission_deadline=now()-interval '1 second' WHERE id='{rfq['id']}'")
+post(qp,at,quote,409)
+assert get(qp+"/"+q["id"],at)["version"]==2
+partial=post(root,o,create(True),201)
+pp=root+"/"+partial["id"]
+post(pp+"/publish",o)
+pq=post(pp+"/quotations",bt,dict(quote,lines=[dict(line,rfqLineId=partial["lines"][0]["id"],quantity=1)]),201)
+assert Decimal(str(pq["total"]))==Decimal("99")
+assert sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_id='{rfq['id']}' AND event_type='RFQPublished'")=="1"
+print("RFQ integration passed: permissions, eligibility, publication, deadlines, coverage, totals, versions, confidentiality, partial quantities and outbox")
