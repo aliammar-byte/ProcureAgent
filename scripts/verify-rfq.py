@@ -238,3 +238,19 @@ decision(w,apt,expected=409)
 w=post(ap,mt,dict(requisitionId=rid),201)["id"]
 assert decision(w,apt)["status"]=="APPROVED"
 print("Approval integration passed: roles, self approval, threshold equality, independent decisions, stale policies and rejection release")
+
+# Concurrent decisions must create exactly one terminal decision.
+rid,w=approval_fixture()
+def concurrent_decision(_):
+    request=urllib.request.Request("http://localhost:8080"+ap+"/"+w+"/decision",
+        data=json.dumps(dict(approve=True,rationale="Concurrent approval regression")).encode(),
+        headers={"Content-Type":"application/json","Authorization":"Bearer "+apt},method="POST")
+    try:
+        with urllib.request.urlopen(request,timeout=30) as res: return res.status
+    except urllib.error.HTTPError as res: return res.code
+with ThreadPoolExecutor(max_workers=2) as pool:
+    results=list(pool.map(concurrent_decision,range(2)))
+assert sorted(results)==[200,409],results
+assert sql(f"SELECT count(*) FROM approval_decisions WHERE workflow_id='{w}'")=="1"
+assert sql(f"SELECT status FROM requisitions WHERE id='{rid}'")=="APPROVED"
+print("Concurrent approval decision regression passed")
