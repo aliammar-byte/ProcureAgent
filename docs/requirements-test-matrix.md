@@ -9,5 +9,6 @@
 | Invalid receipt lines and mandatory reason | `scripts/verify-rfq.py` | Passed locally |
 | Receipt audit, outbox and transaction rollback | `scripts/verify-rfq.py` | Passed locally |
 | Migration V12 | `.github/workflows/ci.yml` | CI assertion added, pending remote CI |
-| Invoice matching, credits, full lifecycle | No complete end-to-end tests | Incomplete |
+| Exact-match partial invoices, duplicate prevention, tenant denial, concurrency and rollback | `scripts/verify-rfq.py`, `InvoiceMatchingTest` | Passed locally |
+| Invoice discrepancies, tolerances, credits and full lifecycle | No complete end-to-end tests | Incomplete |
 | Messaging, AI, RAG, caching, demo and deployment | No complete end-to-end tests | Incomplete |

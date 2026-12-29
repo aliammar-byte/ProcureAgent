@@ -7,3 +7,7 @@ The PostgreSQL API regression in `scripts/verify-rfq.py` covers partial acceptan
 ## Remaining work
 
 Invoice matching, credit notes, complete lifecycle, resilient event consumers, document intelligence, agent workflows, Redis, comprehensive frontend coverage, security hardening, demo, and free-tier deployment verification remain incomplete. See `IMPLEMENTATION_STATUS.md` for the broader requirements.
+
+## Invoice matching
+
+An initial finance-only API approves exact-match invoices against order lines and accepted receipt quantities. It stores invoice snapshots and atomically moves commitments into recognized expenditure. PostgreSQL integration checks cover partial invoices, replay, duplicates, supplier and tenant denial, concurrent over-invoicing, and rollback after a forced outbox failure. Discrepancy review, tolerances, credit notes, supplier submission, frontend, and complete lifecycle handling remain outstanding.

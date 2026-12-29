@@ -13,6 +13,7 @@ Procurement decisions combine policy, supplier eligibility, budgets, approvals, 
 - Decimal financial calculation for line and order discounts, tax inclusive and exclusive prices, and shipping.
 - Tenant-scoped requisition draft, list, detail, and submission APIs with idempotent creation and outbox recording.
 - Supplier onboarding, PDF registration document review, eligibility-gated activation, and suspension.
+- Finance users can approve exact-match partial invoices against purchase orders and accepted receipts, with transactional budget recognition.
 - Vue interface for registration, login, organization selection, member invitations, requisitions, and suppliers.
 - Domain and frontend tests for calculations, lifecycle transitions, PDF validation, and session handling.
 
@@ -110,6 +111,8 @@ docker-compose.yml   Local PostgreSQL and API
 ## Roadmap and known limitations
 
 The remaining work includes full organization settings, supplier portal and performance data, RFQs, budget reservations, approvals, orders, receipts, invoices, Kafka, AI, RAG, most analytics, a public demo, and end-to-end tests. Session storage is used for the browser bearer token; a secure cookie design, rate limiting, and CSRF review are required before production use. See `IMPLEMENTATION_STATUS.md` for section-by-section progress.
+
+Invoice approval currently requires exact unit prices and fully accepted quantities. The API does not yet support discrepancy review, configurable tolerances, invoice drafts, credits, or a frontend invoice workflow. Each invoice line uses the purchase order's tax and discount snapshot. Cumulative line rounding keeps partial invoices aligned with the original order calculation.
 
 ## License and author
 

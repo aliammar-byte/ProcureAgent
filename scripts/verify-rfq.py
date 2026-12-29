@@ -437,3 +437,51 @@ try:
 finally:
     sql("DROP TRIGGER test_fail_receipt_event ON outbox_events; DROP FUNCTION test_fail_receipt_event();")
 print("Goods receipt partial acceptance, rejection, replacement, isolation, replay, concurrency and rollback passed")
+
+# Three-way matching recognizes partial invoices against accepted quantities only.
+invoice_path=f"{po}/{pid}/invoices"
+def invoice(token,key,number,quantity,price=100,expected=200,order_id=pid,order_line=line_id):
+    body=dict(invoiceNumber=number,lines=[dict(purchaseOrderLineId=order_line,quantity=quantity,unitPrice=price)])
+    req=urllib.request.Request("http://localhost:8080"+f"{po}/{order_id}/invoices",data=json.dumps(body).encode(),
+        headers={"Content-Type":"application/json","Authorization":"Bearer "+token,"Idempotency-Key":key},method="POST")
+    try:
+        with urllib.request.urlopen(req,timeout=30) as response: status,data=response.status,response.read()
+    except urllib.error.HTTPError as response: status,data=response.code,response.read()
+    assert status==expected,(status,expected,data)
+    return json.loads(data) if status==200 else None
+invoice(ot,uid(),uid(),1,expected=403)
+invoice(own,uid(),uid(),1,expected=403)
+invoice(o,uid(),uid(),1,price=101,expected=409)
+invoice_key=uid()
+invoice_number=uid()
+first_invoice=invoice(o,invoice_key,invoice_number,1)
+assert invoice(o,invoice_key,invoice_number,1)["id"]==first_invoice["id"]
+invoice(o,invoice_key,invoice_number,2,expected=409)
+invoice(o,uid(),invoice_number,1,expected=409)
+assert Decimal(sql(f"SELECT recognized FROM budget_allocations WHERE requisition_id='{orders[0]['requisition_id']}'"))==Decimal('99')
+invoice(o,uid(),uid(),2,expected=409)
+invoice(o,uid(),uid(),1)
+assert sql(f"SELECT count(*) FROM supplier_invoices WHERE purchase_order_id='{pid}'")=="2"
+assert sql(f"SELECT count(*) FROM outbox_events WHERE event_type='InvoiceApproved' AND payload->>'purchaseOrderId'='{pid}'")=="2"
+def race_invoice(_):
+    try:
+        invoice(o,uid(),uid(),2,order_id=race_id,order_line=race_line)
+        return 200
+    except AssertionError as exc:
+        return exc.args[0][0]
+with ThreadPoolExecutor(max_workers=2) as pool:
+    assert sorted(pool.map(race_invoice,range(2))) == [200,409]
+assert sql(f"SELECT count(*) FROM supplier_invoices WHERE purchase_order_id='{race_id}'") == "1"
+receipt(o,rollback_id,uid(),1,line=rollback_line)
+invoice(o,uid(),uid(),2,expected=409,order_id=rollback_id,order_line=rollback_line)
+prior_balance=sql(f"SELECT committed,recognized FROM budget_allocations WHERE requisition_id='{rollback_order['requisition_id']}'")
+sql("""CREATE FUNCTION test_fail_invoice_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN IF NEW.event_type='InvoiceApproved' THEN RAISE EXCEPTION 'forced rollback' USING ERRCODE='23514'; END IF; RETURN NEW; END $$;
+CREATE TRIGGER test_fail_invoice_event BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION test_fail_invoice_event();""")
+try:
+    invoice(o,uid(),uid(),1,expected=409,order_id=rollback_id,order_line=rollback_line)
+    assert sql(f"SELECT count(*) FROM supplier_invoices WHERE purchase_order_id='{rollback_id}'") == "0"
+    assert sql(f"SELECT committed,recognized FROM budget_allocations WHERE requisition_id='{rollback_order['requisition_id']}'") == prior_balance
+finally:
+    sql("DROP TRIGGER test_fail_invoice_event ON outbox_events; DROP FUNCTION test_fail_invoice_event();")
+print("Invoice matching, partial recognition, tenant denial, duplicate and replay checks passed")
