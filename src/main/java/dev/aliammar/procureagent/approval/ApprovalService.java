@@ -67,7 +67,18 @@ public class ApprovalService {
             db.update("UPDATE approval_workflows SET status=? WHERE organization_id=? AND id=?",result,org,workflow);
             db.update("UPDATE requisitions SET status=?,version=version+1 WHERE organization_id=? AND id=?",result,org,req);
         }
+        if(result.equals("REJECTED")) releaseRejected(org,actor,req,workflow,w);
         db.update("INSERT INTO audit_events(id,organization_id,actor_id,action,resource_type,resource_id) VALUES (?,?,?,'APPROVAL_DECISION','APPROVAL_WORKFLOW',?)",UUID.randomUUID(),org,actor,workflow);
         return result;
+    }
+    private void releaseRejected(UUID org,UUID actor,UUID req,UUID workflow,java.util.Map<String,Object> w){
+        UUID budget=(UUID)w.get("budget_id");
+        BigDecimal amount=(BigDecimal)w.get("amount");
+        if(db.update("UPDATE budgets SET reservations=reservations-?,version=version+1 WHERE organization_id=? AND id=? AND reservations>=?",amount,org,budget,amount)!=1)
+            throw new IllegalStateException("Budget reservation inconsistent");
+        if(db.update("UPDATE budget_allocations SET reserved=0,version=version+1 WHERE organization_id=? AND requisition_id=? AND budget_id=? AND reserved=? AND committed=0 AND recognized=0",org,req,budget,amount)!=1)
+            throw new IllegalStateException("Allocation inconsistent");
+        db.update("INSERT INTO budget_movements(id,organization_id,requisition_id,budget_id,operation_key,movement_type,amount,actor_id) VALUES (?,?,?,?,?,'RELEASE',?,?)",UUID.randomUUID(),org,req,budget,"approval-rejection:"+workflow,amount,actor);
+        db.update("INSERT INTO audit_events(id,organization_id,actor_id,action,resource_type,resource_id) VALUES (?,?,?,'BUDGET_RELEASED','REQUISITION',?)",UUID.randomUUID(),org,actor,req);
     }
 }
