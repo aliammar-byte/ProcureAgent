@@ -311,3 +311,52 @@ get(po+"/"+pid,ot,403)
 get(po+"/"+pid,apt,403)
 assert any(x["id"]==pid for x in get(po,mt))
 print("Purchase order issuance, concurrency, ledger and retrieval passed")
+
+winner=sql(f"SELECT supplier_id FROM purchase_orders WHERE id='{pid}'")
+own,other=(at,bt) if winner==sa else (bt,at)
+assert get(po+"/"+pid,own)["id"]==pid
+get(po+"/"+pid,other,403)
+assert any(x["id"]==pid for x in get(po,own))
+assert all(x["id"]!=pid for x in get(po,other))
+# Reuse one approved fixture for independent negative scenarios.
+# Increase the disposable fixture budget to avoid unrelated capacity failures.
+sql(f"UPDATE budgets SET allocated=allocated+2000 WHERE id='{approval_budget}'")
+rid,w=approval_fixture()
+assert decision(w,apt)["status"]=="APPROVED"
+rf=sql(f"SELECT id FROM rfqs WHERE requisition_id='{rid}'")
+supplier_id=sql(f"SELECT q.supplier_id FROM quotations q JOIN rfq_awards a ON a.quotation_id=q.id WHERE a.rfq_id='{rf}'")
+balance=sql(f"SELECT reservations,commitments FROM budgets WHERE id='{approval_budget}'")
+def unchanged():
+    assert sql(f"SELECT count(*) FROM purchase_orders WHERE requisition_id='{rid}'")=="0"
+    assert sql(f"SELECT status FROM requisitions WHERE id='{rid}'")=="APPROVED"
+    assert sql(f"SELECT reserved,committed FROM budget_allocations WHERE requisition_id='{rid}'")=="198.0000|0.0000"
+    assert sql(f"SELECT reservations,commitments FROM budgets WHERE id='{approval_budget}'")==balance
+    assert sql(f"SELECT count(*) FROM budget_movements WHERE requisition_id='{rid}' AND movement_type='COMMIT'")=="0"
+sql(f"UPDATE suppliers SET status='SUSPENDED' WHERE id='{supplier_id}'")
+issue(rid,uid(),expected=409)
+unchanged()
+sql(f"UPDATE suppliers SET status='ACTIVE' WHERE id='{supplier_id}'")
+sql(f"UPDATE quotation_versions SET valid_until=current_date-1 WHERE rfq_id='{rf}'")
+issue(rid,uid(),expected=409)
+unchanged()
+sql(f"UPDATE quotation_versions SET valid_until=current_date+10 WHERE rfq_id='{rf}'")
+sql(f"UPDATE budget_allocations SET version=version+1 WHERE requisition_id='{rid}'")
+issue(rid,uid(),expected=409)
+unchanged()
+sql(f"UPDATE budget_allocations SET version=version-1 WHERE requisition_id='{rid}'")
+# Tamper with a line while retaining the approved total: failure occurs after order insertion.
+sql(f"UPDATE quotation_version_lines SET unit_price=unit_price+1 WHERE rfq_id='{rf}'")
+issue(rid,uid(),expected=409)
+unchanged()
+sql(f"UPDATE quotation_version_lines SET unit_price=unit_price-1 WHERE rfq_id='{rf}'")
+# Inject a late outbox failure after commitment and requisition update.
+sql("""CREATE FUNCTION test_fail_po_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN IF NEW.event_type='PurchaseOrderIssued' THEN RAISE EXCEPTION 'forced rollback' USING ERRCODE='23514'; END IF; RETURN NEW; END $$;
+CREATE TRIGGER test_fail_po_event BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION test_fail_po_event();""")
+try:
+    issue(rid,uid(),expected=409)
+    unchanged()
+finally:
+    sql("DROP TRIGGER test_fail_po_event ON outbox_events; DROP FUNCTION test_fail_po_event();")
+assert issue(rid,uid())["status"]=="ISSUED"
+print("Supplier isolation, expired quote, suspended supplier, stale approval, tampered totals and late issuance rollback passed")
