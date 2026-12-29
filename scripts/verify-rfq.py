@@ -275,3 +275,39 @@ assert sql(f"SELECT reservations FROM budgets WHERE id='{approval_budget}'")==be
 sql(f"DELETE FROM budget_movements WHERE organization_id='{org}' AND operation_key='approval-rejection:{w}'")
 assert decision(w,apt,False)["status"]=="REJECTED"
 print("Stale allocation and atomic rejection rollback passed")
+
+# Purchase order issuance, replay, financial integrity and access controls.
+po=f"/api/organizations/{org}/purchase-orders"
+def issue(rid,key,token=mt,expected=200):
+    request=urllib.request.Request("http://localhost:8080"+po,data=json.dumps(dict(requisitionId=rid)).encode(),
+        headers={"Content-Type":"application/json","Authorization":"Bearer "+token,"Idempotency-Key":key},method="POST")
+    try:
+        with urllib.request.urlopen(request,timeout=30) as res:
+            status=res.status
+            result=json.load(res)
+    except urllib.error.HTTPError as res:
+        status=res.code
+        result=None
+    assert status==expected,(status,expected,result)
+    return result
+rid,w=approval_fixture()
+issue(rid,uid(),expected=409)
+assert decision(w,apt)["status"]=="APPROVED"
+issue(rid,uid(),ot,403)
+issue(rid,uid(),apt,403)
+key=uid()
+with ThreadPoolExecutor(max_workers=2) as pool:
+    orders=list(pool.map(lambda _:issue(rid,key),range(2)))
+assert orders[0]["id"]==orders[1]["id"]
+pid=orders[0]["id"]
+assert Decimal(str(orders[0]["total"]))==Decimal("198")
+issue(rid,uid(),expected=409)
+assert sql(f"SELECT status FROM requisitions WHERE id='{rid}'")=="ORDERED"
+assert sql(f"SELECT reserved,committed FROM budget_allocations WHERE requisition_id='{rid}'")=="0.0000|198.0000"
+assert sql(f"SELECT count(*) FROM budget_movements WHERE requisition_id='{rid}' AND movement_type='COMMIT'")=="1"
+assert sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_id='{pid}' AND event_type='PurchaseOrderIssued'")=="1"
+assert get(po+"/"+pid,mt)["lines"]
+get(po+"/"+pid,ot,403)
+get(po+"/"+pid,apt,403)
+assert any(x["id"]==pid for x in get(po,mt))
+print("Purchase order issuance, concurrency, ledger and retrieval passed")
