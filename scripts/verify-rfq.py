@@ -308,7 +308,10 @@ assert sql(f"SELECT count(*) FROM budget_movements WHERE requisition_id='{rid}' 
 assert sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_id='{pid}' AND event_type='PurchaseOrderIssued'")=="1"
 assert get(po+"/"+pid,mt)["lines"]
 get(po+"/"+pid,ot,403)
-get(po+"/"+pid,apt,403)
+assert get(po+"/"+pid,apt)["id"]==pid
+reader,reader_id=register()
+sql(f"INSERT INTO memberships(organization_id,user_id,role) VALUES ('{org}','{reader_id}','APPROVER')")
+get(po+"/"+pid,reader["token"],403)
 assert any(x["id"]==pid for x in get(po,mt))
 print("Purchase order issuance, concurrency, ledger and retrieval passed")
 
