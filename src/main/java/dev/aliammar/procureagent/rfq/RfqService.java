@@ -126,6 +126,7 @@ public class RfqService {
                 rs.getString("specifications"), rs.getBigDecimal("quantity"), rs.getString("unit")),
                 organization, id);
         var row = rows.getFirst();
+        if (!manager && row.status().equals("DRAFT")) throw new AccessDeniedException("RFQ not published");
         return new Rfq(row.id(), row.organizationId(), row.requisitionId(), row.status(), row.deadline(),
                 row.currency(), row.allowPartial(), row.commercialTerms(), row.version(), lines);
     }
@@ -223,6 +224,7 @@ public class RfqService {
     @Transactional(readOnly = true)
     public Quote quote(UUID actor, UUID organization, UUID rfqId, UUID quotationId) {
         boolean manager = hasManager(actor, organization);
+        if (manager) requireUnsealed(organization, rfqId);
         UUID ownSupplier = manager ? null : supplierAccount(actor, organization, rfqId);
         var rows = jdbc.query("""
                 SELECT q.id,q.supplier_id,q.status,q.current_version,v.currency,v.total,v.valid_until,v.delivery_days
@@ -251,9 +253,15 @@ public class RfqService {
     @Transactional(readOnly = true)
     public List<Quote> quotes(UUID actor, UUID organization, UUID rfqId) {
         requireManager(actor, organization);
+        requireUnsealed(organization, rfqId);
         var ids = jdbc.query("SELECT id FROM quotations WHERE organization_id=? AND rfq_id=? ORDER BY id LIMIT 100",
                 (rs, row) -> rs.getObject("id", UUID.class), organization, rfqId);
         return ids.stream().map(id -> quote(actor, organization, rfqId, id)).toList();
+    }
+
+    private void requireUnsealed(UUID organization, UUID rfqId) {
+        Integer count = jdbc.queryForObject("SELECT count(*) FROM rfqs WHERE organization_id=? AND id=? AND status IN ('CLOSED','EVALUATING','AWARDED')", Integer.class, organization, rfqId);
+        if (count == null || count == 0) throw new AccessDeniedException("Quotations sealed until RFQ closes");
     }
 
     private UUID supplierAccount(UUID actor, UUID organization, UUID rfqId) {

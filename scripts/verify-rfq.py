@@ -88,13 +88,32 @@ get(qp+"/"+q["id"],ot,403)
 q2=post(qp,at,dict(quote,lines=[dict(line,unitPrice=120)]),201)
 assert q2["id"]==q["id"] and q2["version"]==2
 assert sql(f"SELECT total FROM quotation_versions WHERE quotation_id='{q['id']}' AND version=1")=="198.0000"
-assert len(get(qp,o))==1
+get(qp,o,403)
+get(qp+"/"+q["id"],o,403)
+post(path+"/close",o,expected=409)
+post(path+"/evaluation",o,expected=409)
 sql(f"UPDATE suppliers SET status='SUSPENDED' WHERE id='{sa}'")
 post(qp,at,quote,409)
 sql(f"UPDATE suppliers SET status='ACTIVE' WHERE id='{sa}'")
 sql(f"UPDATE rfqs SET submission_deadline=now()-interval '1 second' WHERE id='{rfq['id']}'")
 post(qp,at,quote,409)
 assert get(qp+"/"+q["id"],at)["version"]==2
+post(path+"/close",at,expected=403)
+post(path+"/close",o,expected=204)
+assert len(get(qp,o))==1
+post(path+"/close",o,expected=409)
+post(path+"/evaluation",o,expected=204)
+assert get(path+"/evaluation",o)[0]["complete"]
+get(path+"/evaluation",at,403)
+award=dict(quotationId=q["id"],version=2,rationale="Best compliant full quantity offer")
+post(path+"/award",o,dict(award,version=1),409)
+post(path+"/award",o,dict(award,rationale=""),400)
+post(path+"/award",at,award,403)
+post(path+"/award",o,award,201)
+post(path+"/award",o,award,409)
+assert get(path,o)["status"]=="AWARDED"
+assert sql(f"SELECT status FROM requisitions WHERE id='{body['requisitionId']}'")=="PENDING_APPROVAL"
+assert sql(f"SELECT count(*) FROM rfq_awards WHERE rfq_id='{rfq['id']}'")=="1"
 partial=post(root,o,create(True),201)
 pp=root+"/"+partial["id"]
 post(pp+"/publish",o)
