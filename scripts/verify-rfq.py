@@ -254,3 +254,24 @@ assert sorted(results)==[200,409],results
 assert sql(f"SELECT count(*) FROM approval_decisions WHERE workflow_id='{w}'")=="1"
 assert sql(f"SELECT status FROM requisitions WHERE id='{rid}'")=="APPROVED"
 print("Concurrent approval decision regression passed")
+
+# A changed allocation version invalidates an existing workflow.
+rid,w=approval_fixture()
+sql(f"UPDATE budget_allocations SET version=version+1 WHERE requisition_id='{rid}'")
+decision(w,apt,expected=409)
+assert sql(f"SELECT count(*) FROM approval_decisions WHERE workflow_id='{w}'")=="0"
+assert sql(f"SELECT status FROM requisitions WHERE id='{rid}'")=="PENDING_APPROVAL"
+# Force a late ledger insert failure through the unique operation key.
+rid,w=approval_fixture()
+before=sql(f"SELECT reservations FROM budgets WHERE id='{approval_budget}'")
+sql(f"""INSERT INTO budget_movements(id,organization_id,requisition_id,budget_id,operation_key,movement_type,amount,actor_id)
+VALUES ('{uid()}','{org}','{rid}','{approval_budget}','approval-rejection:{w}','RELEASE',198,'{actor}')""")
+decision(w,apt,False,409)
+assert sql(f"SELECT status FROM approval_workflows WHERE id='{w}'")=="PENDING"
+assert sql(f"SELECT status FROM requisitions WHERE id='{rid}'")=="PENDING_APPROVAL"
+assert sql(f"SELECT count(*) FROM approval_decisions WHERE workflow_id='{w}'")=="0"
+assert sql(f"SELECT reserved FROM budget_allocations WHERE requisition_id='{rid}'")=="198.0000"
+assert sql(f"SELECT reservations FROM budgets WHERE id='{approval_budget}'")==before
+sql(f"DELETE FROM budget_movements WHERE organization_id='{org}' AND operation_key='approval-rejection:{w}'")
+assert decision(w,apt,False)["status"]=="REJECTED"
+print("Stale allocation and atomic rejection rollback passed")
