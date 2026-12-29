@@ -1,0 +1,53 @@
+package dev.aliammar.procureagent.budget;
+
+import java.math.BigDecimal;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.access.AccessDeniedException;
+
+@Service
+public class BudgetLedgerService {
+    private final JdbcTemplate jdbc;
+    public BudgetLedgerService(JdbcTemplate jdbc) { this.jdbc=jdbc; }
+    public record Reservation(UUID budgetId, UUID requisitionId, BigDecimal amount) {}
+    @Transactional
+    public Reservation reserve(UUID actor, UUID org, UUID req, UUID budget, String key) {
+        if(key==null || key.length()<8 || key.length()>128) throw new IllegalArgumentException("Invalid operation key");
+        if(!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM memberships WHERE organization_id=? AND user_id=? AND active AND role IN ('OWNER','FINANCE_OFFICER'))",Boolean.class,org,actor)))
+            throw new AccessDeniedException("Finance role required");
+        // Serialize requests for this organization, including retries across budgets.
+        jdbc.queryForObject("SELECT id FROM organizations WHERE id=? FOR UPDATE",UUID.class,org);
+        var prior=jdbc.query("SELECT budget_id,requisition_id,amount,movement_type FROM budget_movements WHERE organization_id=? AND operation_key=?",
+            (r,n)->new Object[]{r.getObject(1,UUID.class),r.getObject(2,UUID.class),r.getBigDecimal(3),r.getString(4)},org,key);
+        if(!prior.isEmpty()){
+            Object[] p=prior.getFirst();
+            if(!budget.equals(p[0]) || !req.equals(p[1]) || !"RESERVE".equals(p[3])) throw new IllegalStateException("Operation key conflict");
+            return new Reservation(budget,req,(BigDecimal)p[2]);
+        }
+        var rows=jdbc.query("""
+            SELECT r.currency,r.cost_center,r.status,r.budget_id,v.total
+            FROM requisitions r JOIN rfqs f ON f.organization_id=r.organization_id AND f.requisition_id=r.id
+            JOIN rfq_awards a ON a.organization_id=f.organization_id AND a.rfq_id=f.id
+            JOIN quotation_versions v ON v.organization_id=a.organization_id AND v.rfq_id=a.rfq_id
+              AND v.quotation_id=a.quotation_id AND v.version=a.quotation_version
+            WHERE r.organization_id=? AND r.id=? FOR UPDATE OF r
+            """,(r,n)->new Object[]{r.getString(1),r.getString(2),r.getString(3),r.getObject(4,UUID.class),r.getBigDecimal(5)},org,req);
+        if(rows.isEmpty()) throw new IllegalStateException("Awarded requisition required");
+        Object[] row=rows.getFirst();
+        if(!"PENDING_APPROVAL".equals(row[2]) || (row[3]!=null && !budget.equals(row[3]))) throw new IllegalStateException("Requisition not eligible for reservation");
+        BigDecimal amount=(BigDecimal)row[4];
+        if(amount.signum()<=0) throw new IllegalStateException("Positive award total required");
+        if(jdbc.update("""
+            UPDATE budgets SET reservations=reservations+?,version=version+1
+            WHERE organization_id=? AND id=? AND currency=? AND cost_center=?
+            AND allocated+adjustments-reservations-commitments-recognized>=?
+            """,amount,org,budget,row[0],row[1],amount)!=1) throw new IllegalStateException("Insufficient or incompatible budget");
+        jdbc.update("INSERT INTO budget_allocations(organization_id,requisition_id,budget_id,reserved) VALUES (?,?,?,?)",org,req,budget,amount);
+        jdbc.update("UPDATE requisitions SET budget_id=?,version=version+1 WHERE organization_id=? AND id=?",budget,org,req);
+        jdbc.update("INSERT INTO budget_movements(id,organization_id,requisition_id,budget_id,operation_key,movement_type,amount,actor_id) VALUES (?,?,?,?,?,'RESERVE',?,?)",UUID.randomUUID(),org,req,budget,key,amount,actor);
+        jdbc.update("INSERT INTO audit_events(id,organization_id,actor_id,action,resource_type,resource_id) VALUES (?,?,?,'BudgetReserved','REQUISITION',?)",UUID.randomUUID(),org,actor,req);
+        return new Reservation(budget,req,amount);
+    }
+}
