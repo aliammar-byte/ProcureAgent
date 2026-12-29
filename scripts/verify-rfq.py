@@ -192,3 +192,49 @@ assert sorted(statuses)==[200,409],statuses
 assert sql(f"SELECT reservations FROM budgets WHERE id='{race_budget}'")=="198.0000"
 assert sql(f"SELECT count(*) FROM budget_movements WHERE budget_id='{race_budget}'")=="1"
 print("Concurrent overspending prevention passed")
+
+# Approval controls using actual awarded requisitions and reservations.
+ap=f"/api/organizations/{org}/approvals"
+approver, approver_id=register()
+finance, finance_id=register()
+manager, manager_id=register()
+for user,role in [(approver_id,"APPROVER"),(finance_id,"FINANCE_OFFICER"),(manager_id,"PROCUREMENT_MANAGER"),(actor,"APPROVER"),(approver_id,"FINANCE_OFFICER")]:
+    sql(f"INSERT INTO memberships(organization_id,user_id,role) VALUES ('{org}','{user}','{role}')")
+apt,ft,mt=[x["token"] for x in (approver,finance,manager)]
+policy=dict(currency="USD",financeThreshold=198)
+post(ap+"/policy",ot,policy,403)
+post(ap+"/policy",o,policy,204)
+approval_budget=uid()
+sql(f"INSERT INTO budgets(id,organization_id,cost_center,fiscal_period,currency,allocated) VALUES ('{approval_budget}','{org}','RACE','2028','USD',2000)")
+def approval_fixture():
+    rid=awarded_fixture()
+    post(ap,mt,dict(requisitionId=rid),409)
+    request=urllib.request.Request(f"http://localhost:8080/api/organizations/{org}/requisitions/{rid}/budget/reserve",
+        data=json.dumps(dict(budgetId=approval_budget)).encode(),headers={"Content-Type":"application/json","Authorization":"Bearer "+o,"Idempotency-Key":uid()},method="POST")
+    with urllib.request.urlopen(request,timeout=30) as res: assert res.status==200
+    post(ap,ot,dict(requisitionId=rid),403)
+    w=post(ap,mt,dict(requisitionId=rid),201)["id"]
+    return rid,w
+def decision(w,token,approve=True,expected=200):
+    return post(ap+"/"+w+"/decision",token,dict(approve=approve,rationale="Reviewed procurement documentation"),expected)
+rid,w=approval_fixture()
+decision(w,o,expected=403)
+decision(w,ot,expected=403)
+decision(w,mt,expected=403)
+decision(w,ft,expected=403)
+assert decision(w,apt)["status"]=="PENDING"
+decision(w,apt,expected=409)
+assert decision(w,ft)["status"]=="APPROVED"
+assert sql(f"SELECT status FROM requisitions WHERE id='{rid}'")=="APPROVED"
+rid,w=approval_fixture()
+before=Decimal(sql(f"SELECT reservations FROM budgets WHERE id='{approval_budget}'"))
+assert decision(w,apt,False)["status"]=="REJECTED"
+assert Decimal(sql(f"SELECT reservations FROM budgets WHERE id='{approval_budget}'"))==before-Decimal("198")
+assert sql(f"SELECT reserved FROM budget_allocations WHERE requisition_id='{rid}'")=="0.0000"
+assert sql(f"SELECT count(*) FROM budget_movements WHERE requisition_id='{rid}' AND movement_type='RELEASE'")=="1"
+rid,w=approval_fixture()
+post(ap+"/policy",o,dict(currency="USD",financeThreshold=199),204)
+decision(w,apt,expected=409)
+w=post(ap,mt,dict(requisitionId=rid),201)["id"]
+assert decision(w,apt)["status"]=="APPROVED"
+print("Approval integration passed: roles, self approval, threshold equality, independent decisions, stale policies and rejection release")
