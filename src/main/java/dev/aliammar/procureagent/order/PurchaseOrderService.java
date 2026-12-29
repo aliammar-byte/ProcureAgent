@@ -1,6 +1,9 @@
 package dev.aliammar.procureagent.order;
 import java.util.UUID;
 import java.util.Map;
+import java.util.List;
+import java.util.Currency;
+import dev.aliammar.procureagent.finance.FinancialCalculator;
 import java.math.BigDecimal;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
@@ -39,7 +42,7 @@ public class PurchaseOrderService {
             AND a.status='APPROVED' AND a.requisition_version+1=r.version AND a.allocation_version=b.version AND a.policy_version=p.version
             AND a.amount=q.total AND b.reserved=q.total AND b.committed=0 AND b.recognized=0 AND q.currency=r.currency
             AND q.valid_until >= (now() AT TIME ZONE 'UTC')::date AND s.status='ACTIVE'
-            AND EXISTS(SELECT 1 FROM supplier_documents d WHERE d.organization_id=s.organization_id AND d.supplier_id=s.id AND d.document_type='REGISTRATION' AND d.reviewed_at IS NOT NULL AND d.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+            AND EXISTS(SELECT 1 FROM supplier_documents d WHERE d.organization_id=s.organization_id AND d.supplier_id=s.id AND d.document_type='REGISTRATION' AND d.reviewed_at IS NOT NULL AND d.expires_on > current_date)
             FOR UPDATE OF r,b,s
             """,org,req);
         if(rows.size()!=1)throw new IllegalStateException("Current approved award, eligible supplier and reservation required");
@@ -55,10 +58,33 @@ public class PurchaseOrderService {
             WHERE l.organization_id=? AND l.rfq_id=? AND l.quotation_id=? AND l.quotation_version=?
             """,id,org,x.get("rfq_id"),x.get("quotation_id"),x.get("quotation_version"));
         if(lines==0)throw new IllegalStateException("Order lines missing");
+        var money=db.query("SELECT quantity,unit_price,discount_rate,tax_rate,tax_inclusive FROM purchase_order_lines WHERE organization_id=? AND purchase_order_id=?",
+            (rs,n)->new FinancialCalculator.Line(rs.getBigDecimal("quantity"),rs.getBigDecimal("unit_price"),rs.getBigDecimal("discount_rate"),rs.getBigDecimal("tax_rate"),rs.getBoolean("tax_inclusive")),org,id);
+        if(FinancialCalculator.calculate(Currency.getInstance(x.get("currency").toString().trim()),money,BigDecimal.ZERO,BigDecimal.ZERO).grandTotal().compareTo((BigDecimal)x.get("total"))!=0)
+            throw new IllegalStateException("Quotation total does not match snapshot lines");
         ledger.commitForOrder(actor,org,req,"po-commit:"+id);
         if(db.update("UPDATE requisitions SET status='ORDERED',version=version+1 WHERE organization_id=? AND id=? AND status='APPROVED'",org,req)!=1)throw new IllegalStateException("Requisition changed");
         db.update("INSERT INTO audit_events(id,organization_id,actor_id,action,resource_type,resource_id) VALUES (?,?,?,'PURCHASE_ORDER_ISSUED','PURCHASE_ORDER',?)",UUID.randomUUID(),org,actor,id);
         db.update("INSERT INTO outbox_events(id,organization_id,aggregate_type,aggregate_id,aggregate_version,event_type,schema_version,payload) VALUES (?,?,'PURCHASE_ORDER',?,0,'PurchaseOrderIssued',1,jsonb_build_object('purchaseOrderId',?::text,'requisitionId',?::text))",UUID.randomUUID(),org,id,id.toString(),req.toString());
         return db.queryForMap("SELECT id,requisition_id,reference,total,currency,status FROM purchase_orders WHERE organization_id=? AND id=?",org,id);
+    }
+
+    private static final String VISIBLE = """
+        FROM purchase_orders p WHERE p.organization_id=? AND (
+          EXISTS(SELECT 1 FROM memberships m WHERE m.organization_id=p.organization_id AND m.user_id=? AND m.active AND m.role IN ('OWNER','PROCUREMENT_MANAGER','FINANCE_OFFICER','RECEIVING_OFFICER','AUDITOR'))
+          OR EXISTS(SELECT 1 FROM memberships m JOIN supplier_accounts s ON s.organization_id=m.organization_id AND s.user_id=m.user_id
+          WHERE m.organization_id=p.organization_id AND m.user_id=? AND m.active AND m.role='SUPPLIER' AND s.supplier_id=p.supplier_id))
+        """;
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> list(UUID org,UUID actor){
+        return db.queryForList("SELECT p.id,p.reference,p.currency,p.total,p.status,p.supplier_name,p.issued_at "+VISIBLE+" ORDER BY p.issued_at DESC,p.id LIMIT 200",org,actor,actor);
+    }
+    @Transactional(readOnly=true)
+    public Map<String,Object> detail(UUID org,UUID actor,UUID id){
+        var rows=db.queryForList("SELECT p.id,p.reference,p.currency,p.total,p.status,p.supplier_name,p.issued_at,p.payment_terms,p.delivery_days,p.commercial_terms "+VISIBLE+" AND p.id=?",org,actor,actor,id);
+        if(rows.isEmpty())throw new AccessDeniedException("Order unavailable");
+        var result=new java.util.LinkedHashMap<>(rows.getFirst());
+        result.put("lines",db.queryForList("SELECT id,description,specifications,unit,quantity,unit_price,discount_rate,tax_rate,tax_inclusive FROM purchase_order_lines WHERE organization_id=? AND purchase_order_id=? ORDER BY id",org,id));
+        return result;
     }
 }
