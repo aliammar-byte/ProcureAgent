@@ -14,7 +14,7 @@ Status values: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED
 | 8 Core data model | IN_PROGRESS | Foundation entities only. |
 | 9 Purchase requisitions | IN_PROGRESS | Draft creation, list, detail and submission verified; revisions and full fields absent. |
 | 10 Supplier management | IN_PROGRESS | Onboarding, registration PDF review, activation, suspension and tenant access verified; performance and supplier portal absent. |
-| 11 RFQ and quotations | NOT_STARTED | No RFQ implementation. |
+| 11 RFQ and quotations | IN_PROGRESS | RFQ creation, publication, invited supplier quotations and versions are coded in V7/RfqService. GitHub branch adds supplier revalidation at publication and quotation validity through the deadline. These changes require a local build, Flyway V6/V7 migration and integration tests. |
 | 12 AI quotation evaluation | NOT_STARTED | No AI evaluation. |
 | 13 Financial calculations | IN_PROGRESS | Six domain tests passed previously; conversion and snapshots absent. |
 | 14 Budget management | IN_PROGRESS | Schema only; transactional ledger absent. |
@@ -32,9 +32,9 @@ Status values: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED
 | 26 Notifications and audit | IN_PROGRESS | Audit table only. |
 | 27 Interactive public demo | NOT_STARTED | No demo. |
 | 28 Business invariants and concurrency | IN_PROGRESS | State and decimal arithmetic tests only. |
-| 29 Testing and acceptance | IN_PROGRESS | Eight backend tests, one frontend test, three local workflow scripts and five migrations passed; 30 scenarios outstanding. |
+| 29 Testing and acceptance | IN_PROGRESS | Earlier local evidence: eight backend tests, one frontend test and three workflow scripts; migrations V1-V5. V6/V7 and RFQ functionality have not been verified locally. Thirty acceptance scenarios outstanding. |
 | 30 Performance and deployment readiness | NOT_STARTED | No measurements. |
-| 31 Implementation phases | IN_PROGRESS | Foundation done; auth and tenancy next. |
+| 31 Implementation phases | IN_PROGRESS | Auth, basic tenancy, requisitions and supplier eligibility implemented; RFQ integration and regression verification next. |
 | 32 Required deliverables | IN_PROGRESS | Backend and frontend slices, Compose, CI and partial docs; many deliverables absent. |
 | 33 Definition of done | NOT_STARTED | Full acceptance criteria unmet. |
 

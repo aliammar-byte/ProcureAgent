@@ -86,6 +86,12 @@ public class RfqService {
         Rfq current = get(actor, organization, id);
         if (!current.status().equals("DRAFT") || !current.deadline().isAfter(Instant.now()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "RFQ cannot be published");
+        var invitedSupplierIds = jdbc.query("""
+                SELECT supplier_id FROM rfq_supplier_invitations WHERE organization_id=? AND rfq_id=?
+                """, (rs, row) -> rs.getObject("supplier_id", UUID.class), organization, id);
+        if (invitedSupplierIds.size() < 2)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "At least two invited suppliers required");
+        for (UUID supplierId : invitedSupplierIds) requireEligibleSupplier(organization, supplierId);
         int changed = jdbc.update("""
                 UPDATE rfqs SET status='OPEN',version=version+1
                 WHERE organization_id=? AND id=? AND status='DRAFT' AND version=?
@@ -151,12 +157,15 @@ public class RfqService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "RFQ deadline passed or RFQ closed");
         UUID supplierId = supplierAccount(actor, organization, rfqId);
         requireEligibleSupplier(organization, supplierId);
-        if (input.validUntil() == null || input.validUntil().isBefore(LocalDate.now(ZoneOffset.UTC)) ||
+        LocalDate earliestValidity = deadlineState.getFirst().deadline().atZone(ZoneOffset.UTC).toLocalDate();
+        if (input.validUntil() == null || input.validUntil().isBefore(earliestValidity) ||
                 input.deliveryDays() <= 0 || input.paymentTerms() == null || input.paymentTerms().isBlank())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid quotation terms");
         if (input.lines() == null || input.lines().isEmpty())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quotation lines required");
         var requested = rfq.lines().stream().collect(Collectors.toMap(RfqLine::id, line -> line));
+        if (input.lines().stream().anyMatch(line -> line == null || line.rfqLineId() == null))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid quotation lines");
         Set<UUID> quotedIds = input.lines().stream().map(QuoteLineInput::rfqLineId).collect(Collectors.toSet());
         if (quotedIds.size() != input.lines().size() ||
                 (!rfq.allowPartial() && quotedIds.size() != requested.size()))
