@@ -116,4 +116,60 @@ public class BudgetLedgerService {
         jdbc.update("INSERT INTO audit_events(id,organization_id,actor_id,action,resource_type,resource_id) VALUES (?,?,?,'BudgetCommitted','REQUISITION',?)",UUID.randomUUID(),org,actor,req);
         return new Reservation(budget,req,amount);
     }
+
+    // Invoice reconciliation must validate the amount and persist the invoice in the same transaction.
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Reservation recognizeInvoice(UUID actor, UUID org, UUID req, BigDecimal amount, String key) {
+        return settle(actor,org,req,amount,key,false);
+    }
+
+    // Credit-note validation and persistence must occur in the caller's transaction.
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Reservation creditInvoice(UUID actor, UUID org, UUID req, BigDecimal amount, String key) {
+        return settle(actor,org,req,amount,key,true);
+    }
+
+    private Reservation settle(UUID actor, UUID org, UUID req, BigDecimal amount, String key, boolean credit) {
+        if(key==null || key.length()<8 || key.length()>128 || amount==null || amount.signum()<=0)
+            throw new IllegalArgumentException("Positive amount and valid operation key required");
+        try { amount=amount.setScale(4,java.math.RoundingMode.UNNECESSARY); }
+        catch(ArithmeticException e) { throw new IllegalArgumentException("Amount exceeds ledger precision"); }
+        if(amount.precision()>20) throw new IllegalArgumentException("Amount exceeds ledger capacity");
+        if(!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM memberships WHERE organization_id=? AND user_id=? AND active AND role IN ('OWNER','FINANCE_OFFICER'))",Boolean.class,org,actor)))
+            throw new AccessDeniedException("Finance role required");
+        String type=credit?"CREDIT":"RECOGNIZE";
+        jdbc.queryForObject("SELECT id FROM organizations WHERE id=? FOR UPDATE",UUID.class,org);
+        var prior=jdbc.query("SELECT budget_id,requisition_id,amount,movement_type FROM budget_movements WHERE organization_id=? AND operation_key=?",
+            (r,n)->new Object[]{r.getObject(1,UUID.class),r.getObject(2,UUID.class),r.getBigDecimal(3),r.getString(4)},org,key);
+        if(!prior.isEmpty()){
+            Object[] p=prior.getFirst();
+            if(!req.equals(p[1]) || !type.equals(p[3]) || amount.compareTo((BigDecimal)p[2])!=0)
+                throw new IllegalStateException("Operation key conflict");
+            return new Reservation((UUID)p[0],req,amount);
+        }
+        var rows=jdbc.query("""
+            SELECT a.budget_id,a.committed,a.recognized,r.status
+            FROM budget_allocations a JOIN requisitions r ON r.organization_id=a.organization_id AND r.id=a.requisition_id
+            WHERE a.organization_id=? AND a.requisition_id=? FOR UPDATE OF a,r
+            """,(r,n)->new Object[]{r.getObject(1,UUID.class),r.getBigDecimal(2),r.getBigDecimal(3),r.getString(4)},org,req);
+        if(rows.isEmpty()) throw new IllegalStateException("Allocation not found");
+        Object[] row=rows.getFirst();
+        UUID budget=(UUID)row[0];
+        if(!("ORDERED".equals(row[3]) || (credit && "CLOSED".equals(row[3]))))
+            throw new IllegalStateException("Issued order required");
+        if(amount.compareTo((BigDecimal)row[credit?2:1])>0)
+            throw new IllegalStateException("Amount exceeds remaining balance");
+        int changed;
+        if(credit) {
+            changed=jdbc.update("UPDATE budgets SET recognized=recognized-?,version=version+1 WHERE organization_id=? AND id=? AND recognized>=?",amount,org,budget,amount);
+            jdbc.update("UPDATE budget_allocations SET recognized=recognized-?,version=version+1 WHERE organization_id=? AND requisition_id=?",amount,org,req);
+        } else {
+            changed=jdbc.update("UPDATE budgets SET commitments=commitments-?,recognized=recognized+?,version=version+1 WHERE organization_id=? AND id=? AND commitments>=?",amount,amount,org,budget,amount);
+            jdbc.update("UPDATE budget_allocations SET committed=committed-?,recognized=recognized+?,version=version+1 WHERE organization_id=? AND requisition_id=?",amount,amount,org,req);
+        }
+        if(changed!=1) throw new IllegalStateException("Budget balance inconsistent");
+        jdbc.update("INSERT INTO budget_movements(id,organization_id,requisition_id,budget_id,operation_key,movement_type,amount,actor_id) VALUES (?,?,?,?,?,?,?,?)",UUID.randomUUID(),org,req,budget,key,type,amount,actor);
+        jdbc.update("INSERT INTO audit_events(id,organization_id,actor_id,action,resource_type,resource_id) VALUES (?,?,?,?,'REQUISITION',?)",UUID.randomUUID(),org,actor,credit?"BudgetCredited":"BudgetRecognized",req);
+        return new Reservation(budget,req,amount);
+    }
 }
