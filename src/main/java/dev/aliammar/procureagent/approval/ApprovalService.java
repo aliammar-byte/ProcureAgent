@@ -57,6 +57,7 @@ public class ApprovalService {
         if(rows.isEmpty())throw new AccessDeniedException("Workflow unavailable");
         var w=rows.getFirst();
         int step=1+db.queryForObject("SELECT count(*) FROM approval_decisions WHERE organization_id=? AND workflow_id=?",Integer.class,org,workflow);
+        if(!"PENDING".equals(w.get("status")))throw new IllegalStateException("Workflow is closed");
         role(org,actor,step==1?"APPROVER":"FINANCE_OFFICER");
         if(actor.equals(w.get("requester_id")))throw new AccessDeniedException("Self approval prohibited");
         if(!"PENDING".equals(w.get("status"))||!"PENDING_APPROVAL".equals(w.get("rs"))||!w.get("rv").equals(w.get("requisition_version"))||!w.get("av").equals(w.get("allocation_version"))||!w.get("pv").equals(w.get("policy_version"))||((BigDecimal)w.get("reserved")).compareTo((BigDecimal)w.get("amount"))!=0)throw new IllegalStateException("Workflow is stale or closed");
