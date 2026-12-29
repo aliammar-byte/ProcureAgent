@@ -5,6 +5,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.security.access.AccessDeniedException;
 
 @Service
@@ -85,7 +86,7 @@ public class BudgetLedgerService {
     }
 
     // Called inside the purchase-order issuance transaction, never exposed as a standalone HTTP action.
-    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation=Propagation.MANDATORY)
     public Reservation commitForOrder(UUID actor, UUID org, UUID req, String key) {
         if(key==null || key.length()<8 || key.length()>128) throw new IllegalArgumentException("Invalid operation key");
         if(!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM memberships WHERE organization_id=? AND user_id=? AND active AND role IN ('OWNER','PROCUREMENT_MANAGER'))",Boolean.class,org,actor)))
@@ -118,13 +119,13 @@ public class BudgetLedgerService {
     }
 
     // Invoice reconciliation must validate the amount and persist the invoice in the same transaction.
-    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation=Propagation.MANDATORY)
     public Reservation recognizeInvoice(UUID actor, UUID org, UUID req, BigDecimal amount, String key) {
         return settle(actor,org,req,amount,key,false);
     }
 
     // Credit-note validation and persistence must occur in the caller's transaction.
-    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation=Propagation.MANDATORY)
     public Reservation creditInvoice(UUID actor, UUID org, UUID req, BigDecimal amount, String key) {
         return settle(actor,org,req,amount,key,true);
     }
