@@ -14,4 +14,12 @@ public class PurchaseOrderController {
         if(input.requisitionId()==null)throw new IllegalArgumentException("Requisition required");
         return service.issue(organizationId,(UUID)auth.getPrincipal(),input.requisitionId(),key);
     }
+    @GetMapping
+    public java.util.List<Map<String,Object>> list(Authentication auth,@PathVariable UUID organizationId){
+        return service.list(organizationId,(UUID)auth.getPrincipal());
+    }
+    @GetMapping("/{id}")
+    public Map<String,Object> detail(Authentication auth,@PathVariable UUID organizationId,@PathVariable UUID id){
+        return service.detail(organizationId,(UUID)auth.getPrincipal(),id);
+    }
 }
