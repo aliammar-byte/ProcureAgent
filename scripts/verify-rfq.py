@@ -363,3 +363,77 @@ finally:
     sql("DROP TRIGGER test_fail_po_event ON outbox_events; DROP FUNCTION test_fail_po_event();")
 assert issue(rid,uid())["status"]=="ISSUED"
 print("Supplier isolation, expired quote, suspended supplier, stale approval, tampered totals and late issuance rollback passed")
+
+# Receiving uses real approved orders and checks transaction boundaries in PostgreSQL.
+receipt_path = f"{po}/{pid}/receipts"
+line_id = str(get(po+"/"+pid,mt)["lines"][0]["id"])
+def receipt(token, order_id, key, accepted, rejected=0, reason=None, expected=200, line=None, delivery=None):
+    body = dict(deliveryReference=delivery or key, lines=[dict(
+        purchaseOrderLineId=line or line_id, acceptedQuantity=accepted,
+        rejectedQuantity=rejected, rejectionReason=reason)])
+    req = urllib.request.Request("http://localhost:8080"+f"{po}/{order_id}/receipts",
+        data=json.dumps(body).encode(), headers={"Content-Type":"application/json",
+        "Authorization":"Bearer "+token, "Idempotency-Key":key}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            status, data = response.status, response.read()
+    except urllib.error.HTTPError as response:
+        status, data = response.code, response.read()
+    assert status == expected, (status, expected, data)
+    return json.loads(data) if data and status == 200 else None
+
+first_key=uid()
+first=receipt(o,pid,first_key,1,1,"Damaged")
+assert receipt(o,pid,first_key,1,1,"Damaged")["id"]==first["id"]
+receipt(o,pid,first_key,2,0,expected=409)
+receipt(ot,pid,uid(),1,expected=403)
+receipt(own,pid,uid(),1,expected=403)
+receipt(o,pid,uid(),0,0,expected=400)
+receipt(o,pid,uid(),0,1,expected=400)
+receipt(o,pid,uid(),1,line=uid(),expected=400)
+assert sql(f"SELECT status FROM purchase_orders WHERE id='{pid}'") == "PARTIALLY_RECEIVED"
+assert sql(f"SELECT count(*) FROM audit_events WHERE resource_id='{first['id']}' AND action='GOODS_RECEIVED'")=="1"
+assert sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_id='{first['id']}' AND event_type='GoodsReceived'")=="1"
+receipt(o,pid,uid(),1)
+assert sql(f"SELECT status FROM purchase_orders WHERE id='{pid}'") == "RECEIVED"
+assert sql(f"SELECT sum(accepted_quantity),sum(rejected_quantity) FROM goods_receipt_lines WHERE purchase_order_id='{pid}'") == "2.0000|1.0000"
+
+# Two independent deliveries race for the final quantity.
+rid,w=approval_fixture()
+assert decision(w,apt)["status"]=="APPROVED"
+race_order=issue(rid,uid())
+race_id=race_order["id"]
+race_line=str(get(po+"/"+race_id,mt)["lines"][0]["id"])
+def race_receipt(_):
+    try:
+        receipt(o,race_id,uid(),2,line=race_line)
+        return 200
+    except AssertionError as exc:
+        return exc.args[0][0]
+with ThreadPoolExecutor(max_workers=2) as pool:
+    statuses=sorted(pool.map(race_receipt,range(2)))
+assert statuses==[200,409], statuses
+assert sql(f"SELECT sum(accepted_quantity) FROM goods_receipt_lines WHERE purchase_order_id='{race_id}'") == "2.0000"
+assert sql(f"SELECT count(*) FROM goods_receipts WHERE purchase_order_id='{race_id}'") == "1"
+
+# A failure after writing the receipt must roll back its lines, status, audit and event.
+rid,w=approval_fixture()
+assert decision(w,apt)["status"]=="APPROVED"
+rollback_order=issue(rid,uid())
+rollback_id=rollback_order["id"]
+rollback_line=str(get(po+"/"+rollback_id,mt)["lines"][0]["id"])
+audit_before=sql(f"SELECT count(*) FROM audit_events WHERE organization_id='{org}' AND action='GOODS_RECEIVED'")
+outbox_before=sql(f"SELECT count(*) FROM outbox_events WHERE organization_id='{org}' AND event_type='GoodsReceived'")
+sql("""CREATE FUNCTION test_fail_receipt_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN IF NEW.event_type='GoodsReceived' THEN RAISE EXCEPTION 'forced rollback' USING ERRCODE='23514'; END IF; RETURN NEW; END $$;
+CREATE TRIGGER test_fail_receipt_event BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION test_fail_receipt_event();""")
+try:
+    receipt(o,rollback_id,uid(),1,line=rollback_line,expected=409)
+    assert sql(f"SELECT count(*) FROM goods_receipts WHERE purchase_order_id='{rollback_id}'") == "0"
+    assert sql(f"SELECT count(*) FROM goods_receipt_lines WHERE purchase_order_id='{rollback_id}'") == "0"
+    assert sql(f"SELECT status FROM purchase_orders WHERE id='{rollback_id}'") == "ISSUED"
+    assert sql(f"SELECT count(*) FROM audit_events WHERE organization_id='{org}' AND action='GOODS_RECEIVED'") == audit_before
+    assert sql(f"SELECT count(*) FROM outbox_events WHERE organization_id='{org}' AND event_type='GoodsReceived'") == outbox_before
+finally:
+    sql("DROP TRIGGER test_fail_receipt_event ON outbox_events; DROP FUNCTION test_fail_receipt_event();")
+print("Goods receipt partial acceptance, rejection, replacement, isolation, replay, concurrency and rollback passed")
