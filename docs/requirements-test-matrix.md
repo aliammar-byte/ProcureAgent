@@ -10,5 +10,6 @@
 | Receipt audit, outbox and transaction rollback | `scripts/verify-rfq.py` | Passed locally |
 | Migration V12 | `.github/workflows/ci.yml` | CI assertion added, pending remote CI |
 | Exact-match partial invoices, duplicate prevention, tenant denial, concurrency and rollback | `scripts/verify-rfq.py`, `InvoiceMatchingTest` | Passed locally |
+| Amount-based credit note, budget reversal, replay, concurrency and rollback | `scripts/verify-rfq.py` | Passed locally |
 | Invoice discrepancies, tolerances, credits and full lifecycle | No complete end-to-end tests | Incomplete |
 | Messaging, AI, RAG, caching, demo and deployment | No complete end-to-end tests | Incomplete |

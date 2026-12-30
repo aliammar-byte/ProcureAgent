@@ -10,4 +10,8 @@ Invoice matching, credit notes, complete lifecycle, resilient event consumers, d
 
 ## Invoice matching
 
-An initial finance-only API approves exact-match invoices against order lines and accepted receipt quantities. It stores invoice snapshots and atomically moves commitments into recognized expenditure. PostgreSQL integration checks cover partial invoices, replay, duplicates, supplier and tenant denial, concurrent over-invoicing, and rollback after a forced outbox failure. Discrepancy review, tolerances, credit notes, supplier submission, frontend, and complete lifecycle handling remain outstanding.
+An initial finance-only API approves exact-match invoices against order lines and accepted receipt quantities. It stores invoice snapshots and atomically moves commitments into recognized expenditure. PostgreSQL integration checks cover partial invoices, replay, duplicates, supplier and tenant denial, concurrent over-invoicing, and rollback after a forced outbox failure. Discrepancy review, tolerances, supplier submission, frontend, and complete lifecycle handling remain outstanding.
+
+## Credit notes
+
+Finance users can record amount-based credit notes against approved invoices. The service enforces currency precision and the remaining invoice balance, records audit and outbox entries, and reduces recognized expenditure in the same transaction. Local PostgreSQL tests cover duplicate keys, authorization, concurrent credits and rollback. Credits currently do not restore invoicable quantities or commitments, and supplier submission and frontend screens remain outstanding.

@@ -463,6 +463,47 @@ invoice(o,uid(),uid(),2,expected=409)
 invoice(o,uid(),uid(),1)
 assert sql(f"SELECT count(*) FROM supplier_invoices WHERE purchase_order_id='{pid}'")=="2"
 assert sql(f"SELECT count(*) FROM outbox_events WHERE event_type='InvoiceApproved' AND payload->>'purchaseOrderId'='{pid}'")=="2"
+def credit(token,key,number,amount,reason="Price adjustment",expected=200):
+    body=dict(creditNumber=number,amount=amount,reason=reason)
+    req=urllib.request.Request("http://localhost:8080"+invoice_path+"/"+first_invoice["id"]+"/credits",
+        data=json.dumps(body).encode(),headers={"Content-Type":"application/json",
+        "Authorization":"Bearer "+token,"Idempotency-Key":key},method="POST")
+    try:
+        with urllib.request.urlopen(req,timeout=30) as response: status,data=response.status,response.read()
+    except urllib.error.HTTPError as response: status,data=response.code,response.read()
+    assert status==expected,(status,expected,data)
+    return json.loads(data) if status==200 else None
+credit(ot,uid(),uid(),10,expected=403)
+credit(o,uid(),uid(),0,expected=400)
+credit(o,uid(),uid(),0.001,expected=400)
+credit_key=uid()
+credit_number=uid()
+first_credit=credit(o,credit_key,credit_number,10)
+assert credit(o,credit_key,credit_number,10)["id"] == first_credit["id"]
+credit(o,credit_key,credit_number,11,expected=409)
+credit(o,uid(),credit_number,10,expected=409)
+credit(o,uid(),uid(),90,expected=409)
+assert Decimal(sql(f"SELECT recognized FROM budget_allocations WHERE requisition_id='{orders[0]['requisition_id']}'")) == Decimal('188')
+assert sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_id='{first_credit['id']}' AND event_type='CreditNoteRecorded'")=="1"
+def concurrent_credit(_):
+    try:
+        credit(o,uid(),uid(),60)
+        return 200
+    except AssertionError as exc:
+        return exc.args[0][0]
+with ThreadPoolExecutor(max_workers=2) as pool:
+    assert sorted(pool.map(concurrent_credit,range(2))) == [200,409]
+credit_balance=sql(f"SELECT committed,recognized FROM budget_allocations WHERE requisition_id='{orders[0]['requisition_id']}'")
+credit_count=sql(f"SELECT count(*) FROM invoice_credit_notes WHERE invoice_id='{first_invoice['id']}'")
+sql("""CREATE FUNCTION test_fail_credit_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN IF NEW.event_type='CreditNoteRecorded' THEN RAISE EXCEPTION 'forced rollback' USING ERRCODE='23514'; END IF; RETURN NEW; END $$;
+CREATE TRIGGER test_fail_credit_event BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION test_fail_credit_event();""")
+try:
+    credit(o,uid(),uid(),1,expected=409)
+    assert sql(f"SELECT count(*) FROM invoice_credit_notes WHERE invoice_id='{first_invoice['id']}'") == credit_count
+    assert sql(f"SELECT committed,recognized FROM budget_allocations WHERE requisition_id='{orders[0]['requisition_id']}'") == credit_balance
+finally:
+    sql("DROP TRIGGER test_fail_credit_event ON outbox_events; DROP FUNCTION test_fail_credit_event();")
 def race_invoice(_):
     try:
         invoice(o,uid(),uid(),2,order_id=race_id,order_line=race_line)

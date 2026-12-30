@@ -26,6 +26,7 @@ public class InvoiceService {
 
     public record Line(UUID purchaseOrderLineId, BigDecimal quantity, BigDecimal unitPrice) { }
     public record Submit(String invoiceNumber, List<Line> lines) { }
+    public record Credit(String creditNumber, BigDecimal amount, String reason) { }
 
     @Transactional
     public Map<String, Object> approve(UUID organization, UUID actor, UUID order, String key, Submit input) {
@@ -130,6 +131,73 @@ public class InvoiceService {
         var result = new java.util.LinkedHashMap<>(rows.getFirst());
         result.put("lines", jdbc.queryForList("SELECT purchase_order_line_id,quantity,unit_price,line_total FROM supplier_invoice_lines WHERE organization_id=? AND invoice_id=? ORDER BY purchase_order_line_id", organization, id));
         return result;
+    }
+
+    @Transactional
+    public Map<String, Object> credit(UUID organization, UUID actor, UUID order, UUID invoice,
+                                      String key, Credit input) {
+        requireFinance(organization, actor);
+        if (key == null || key.length() < 8 || key.length() > 128 || input == null ||
+                input.creditNumber() == null || input.creditNumber().isBlank() ||
+                input.creditNumber().trim().length() > 120 || input.reason() == null ||
+                input.reason().isBlank() || input.reason().trim().length() > 4000 ||
+                input.amount() == null || input.amount().signum() <= 0 ||
+                input.amount().scale() > 4 || input.amount().precision() > 20) {
+            throw new IllegalArgumentException("Invalid credit note");
+        }
+        jdbc.queryForObject("SELECT id FROM organizations WHERE id=? FOR UPDATE", UUID.class, organization);
+        var previous = jdbc.queryForList("""
+                SELECT id,purchase_order_id,invoice_id,credit_number,amount,reason
+                FROM invoice_credit_notes WHERE organization_id=? AND created_by=? AND operation_key=?
+                """, organization, actor, key);
+        if (!previous.isEmpty()) {
+            var row = previous.getFirst();
+            if (!order.equals(row.get("purchase_order_id")) || !invoice.equals(row.get("invoice_id")) ||
+                    !input.creditNumber().trim().equals(row.get("credit_number")) ||
+                    input.amount().compareTo((BigDecimal) row.get("amount")) != 0 ||
+                    !input.reason().trim().equals(row.get("reason"))) {
+                throw new IllegalStateException("Idempotency conflict");
+            }
+            return row;
+        }
+        var invoices = jdbc.queryForList("""
+                SELECT i.total,i.currency,p.requisition_id FROM supplier_invoices i
+                JOIN purchase_orders p ON p.organization_id=i.organization_id AND p.id=i.purchase_order_id
+                WHERE i.organization_id=? AND i.purchase_order_id=? AND i.id=? AND i.status='APPROVED'
+                FOR UPDATE OF i,p
+                """, organization, order, invoice);
+        if (invoices.isEmpty()) throw new AccessDeniedException("Invoice unavailable");
+        int minorUnits = Currency.getInstance((String) invoices.getFirst().get("currency")).getDefaultFractionDigits();
+        try {
+            if (minorUnits < 0) throw new IllegalArgumentException("Unsupported currency precision");
+            input.amount().setScale(minorUnits, java.math.RoundingMode.UNNECESSARY);
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("Credit exceeds currency precision", exception);
+        }
+        BigDecimal credited = jdbc.queryForObject("""
+                SELECT COALESCE(sum(amount),0) FROM invoice_credit_notes
+                WHERE organization_id=? AND invoice_id=?
+                """, BigDecimal.class, organization, invoice);
+        if (credited.add(input.amount()).compareTo((BigDecimal) invoices.getFirst().get("total")) > 0)
+            throw new IllegalStateException("Credit exceeds invoice balance");
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO invoice_credit_notes(id,organization_id,purchase_order_id,invoice_id,credit_number,
+                    amount,reason,operation_key,created_by) VALUES (?,?,?,?,?,?,?,?,?)
+                """, id, organization, order, invoice, input.creditNumber().trim(), input.amount(),
+                input.reason().trim(), key, actor);
+        ledger.creditInvoice(actor, organization, (UUID) invoices.getFirst().get("requisition_id"),
+                input.amount(), "credit:" + id);
+        jdbc.update("INSERT INTO audit_events(id,organization_id,actor_id,action,resource_type,resource_id) VALUES (?,?,?,'CREDIT_NOTE_RECORDED','CREDIT_NOTE',?)", UUID.randomUUID(), organization, actor, id);
+        jdbc.update("""
+                INSERT INTO outbox_events(id,organization_id,aggregate_type,aggregate_id,aggregate_version,
+                    event_type,schema_version,payload) VALUES (?,?,'CREDIT_NOTE',?,0,'CreditNoteRecorded',1,
+                    jsonb_build_object('creditNoteId',?::text,'invoiceId',?::text))
+                """, UUID.randomUUID(), organization, id, id.toString(), invoice.toString());
+        return jdbc.queryForMap("""
+                SELECT id,purchase_order_id,invoice_id,credit_number,amount,reason
+                FROM invoice_credit_notes WHERE organization_id=? AND id=?
+                """, organization, id);
     }
 
     private void requireFinance(UUID organization, UUID actor) {

@@ -30,4 +30,12 @@ public class InvoiceController {
                                       @PathVariable UUID orderId, @PathVariable UUID id) {
         return service.detail(organizationId, (UUID) authentication.getPrincipal(), orderId, id);
     }
+
+    @PostMapping("/{id}/credits")
+    public Map<String, Object> credit(Authentication authentication, @PathVariable UUID organizationId,
+                                      @PathVariable UUID orderId, @PathVariable UUID id,
+                                      @RequestHeader("Idempotency-Key") String key,
+                                      @RequestBody InvoiceService.Credit input) {
+        return service.credit(organizationId, (UUID) authentication.getPrincipal(), orderId, id, key, input);
+    }
 }
