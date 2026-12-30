@@ -126,11 +126,21 @@ public class InvoiceService {
     @Transactional(readOnly = true)
     public Map<String, Object> detail(UUID organization, UUID actor, UUID order, UUID id) {
         requireFinance(organization, actor);
-        var rows = jdbc.queryForList("SELECT id,purchase_order_id,supplier_id,invoice_number,status,currency,total FROM supplier_invoices WHERE organization_id=? AND purchase_order_id=? AND id=?", organization, order, id);
+        var rows = jdbc.queryForList("SELECT id,purchase_order_id,supplier_id,invoice_number,status,currency,total,total::text AS total_exact FROM supplier_invoices WHERE organization_id=? AND purchase_order_id=? AND id=?", organization, order, id);
         if (rows.isEmpty()) throw new AccessDeniedException("Invoice unavailable");
         var result = new java.util.LinkedHashMap<>(rows.getFirst());
         result.put("lines", jdbc.queryForList("SELECT purchase_order_line_id,quantity,unit_price,line_total FROM supplier_invoice_lines WHERE organization_id=? AND invoice_id=? ORDER BY purchase_order_line_id", organization, id));
+        result.put("credits", jdbc.queryForList("SELECT id,credit_number,amount::text AS amount,reason,created_at FROM invoice_credit_notes WHERE organization_id=? AND invoice_id=? ORDER BY created_at,id", organization, id));
         return result;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> list(UUID organization, UUID actor, UUID order) {
+        requireFinance(organization, actor);
+        return jdbc.queryForList("""
+                SELECT id,invoice_number,status,currency,total::text AS total,created_at FROM supplier_invoices
+                WHERE organization_id=? AND purchase_order_id=? ORDER BY created_at DESC,id DESC LIMIT 200
+                """, organization, order);
     }
 
     @Transactional

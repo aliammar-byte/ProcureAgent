@@ -67,6 +67,34 @@ export interface SupplierDocument {
   reviewed: boolean
 }
 
+export interface OrderLine {
+  id: string
+  description: string
+  unit: string
+  quantity: number
+  unit_price: number
+}
+
+export interface PurchaseOrder {
+  id: string
+  reference: string
+  currency: string
+  total: number
+  status: string
+  supplier_name: string
+  lines?: OrderLine[]
+}
+
+export interface InvoiceRecord {
+  id: string
+  invoice_number: string
+  status: string
+  currency: string
+  total: number | string
+  total_exact?: string
+  credits?: { id: string; credit_number: string; amount: string; reason: string }[]
+}
+
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
@@ -88,6 +116,16 @@ export const api = {
     request<Session>('/api/auth/login', { method: 'POST', body: JSON.stringify(data) }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   organizations: () => request<Organization[]>('/api/organizations'),
+  orders: (org: string) => request<PurchaseOrder[]>(`/api/organizations/${org}/purchase-orders`),
+  order: (org: string, id: string) => request<PurchaseOrder>(`/api/organizations/${org}/purchase-orders/${id}`),
+  invoices: (org: string, order: string) => request<InvoiceRecord[]>(`/api/organizations/${org}/purchase-orders/${order}/invoices`),
+  invoice: (org: string, order: string, id: string) => request<InvoiceRecord>(`/api/organizations/${org}/purchase-orders/${order}/invoices/${id}`),
+  approveInvoice: (org: string, order: string, key: string, data: object) => request<InvoiceRecord>(`/api/organizations/${org}/purchase-orders/${order}/invoices`, {
+    method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(data),
+  }),
+  creditInvoice: (org: string, order: string, invoice: string, key: string, data: object) => request<object>(`/api/organizations/${org}/purchase-orders/${order}/invoices/${invoice}/credits`, {
+    method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(data),
+  }),
   members: (orgId: string) => request<Member[]>(`/api/organizations/${orgId}/members`),
   invite: (orgId: string, email: string, role: string, supplierId: string | null) =>
     request<Invitation>(`/api/organizations/${orgId}/invitations`, { method: 'POST', body: JSON.stringify({ email, role, supplierId }) }),

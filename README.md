@@ -15,7 +15,7 @@ Procurement decisions combine policy, supplier eligibility, budgets, approvals, 
 - Supplier onboarding, PDF registration document review, eligibility-gated activation, and suspension.
 - Finance users can approve exact-match partial invoices against purchase orders and accepted receipts, with transactional budget recognition.
 - Finance users can record credit notes against approved invoices with an auditable budget reversal.
-- Vue interface for registration, login, organization selection, member invitations, requisitions, and suppliers.
+- Vue interface for registration, login, organization selection, member invitations, requisitions, suppliers, and exact-match invoices and credits.
 - Domain and frontend tests for calculations, lifecycle transitions, PDF validation, and session handling.
 
 ## Technology stack
@@ -113,7 +113,7 @@ docker-compose.yml   Local PostgreSQL and API
 
 The remaining work includes full organization settings, supplier portal and performance data, RFQs, budget reservations, approvals, orders, receipts, invoices, Kafka, AI, RAG, most analytics, a public demo, and end-to-end tests. Session storage is used for the browser bearer token; a secure cookie design, rate limiting, and CSRF review are required before production use. See `IMPLEMENTATION_STATUS.md` for section-by-section progress.
 
-Invoice approval currently requires exact unit prices and fully accepted quantities. The API does not yet support discrepancy review, configurable tolerances, invoice drafts, or a frontend invoice workflow. Each invoice line uses the purchase order's tax and discount snapshot. Cumulative line rounding keeps partial invoices aligned with the original order calculation. Credit notes reduce recognized expenditure without restoring invoice quantity or purchase commitments.
+Invoice approval currently requires exact unit prices and fully accepted quantities. The API does not yet support discrepancy review, configurable tolerances, or invoice drafts. The finance invoice screen accepts invoice and credit inputs and shows recorded credits. Each invoice line uses the purchase order's tax and discount snapshot. Cumulative line rounding keeps partial invoices aligned with the original order calculation. Credit notes reduce recognized expenditure without restoring invoice quantity or purchase commitments.
 
 ## License and author
 

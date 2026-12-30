@@ -14,4 +14,4 @@ An initial finance-only API approves exact-match invoices against order lines an
 
 ## Credit notes
 
-Finance users can record amount-based credit notes against approved invoices. The service enforces currency precision and the remaining invoice balance, records audit and outbox entries, and reduces recognized expenditure in the same transaction. Local PostgreSQL tests cover duplicate keys, authorization, concurrent credits and rollback. Credits currently do not restore invoicable quantities or commitments, and supplier submission and frontend screens remain outstanding.
+Finance users can record amount-based credit notes against approved invoices. The service enforces currency precision and the remaining invoice balance, records audit and outbox entries, and reduces recognized expenditure in the same transaction. Local PostgreSQL tests cover duplicate keys, authorization, concurrent credits and rollback. Credits currently do not restore invoicable quantities or commitments, and supplier submission remains outstanding. A finance screen supports the implemented invoice and credit operations; browser verification remains outstanding.

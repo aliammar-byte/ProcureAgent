@@ -9,6 +9,7 @@ import RequisitionDetail from './views/RequisitionDetail.vue'
 import SupplierList from './views/SupplierList.vue'
 import SupplierDetail from './views/SupplierDetail.vue'
 import Members from './views/Members.vue'
+import InvoiceWorkspace from './views/InvoiceWorkspace.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -22,6 +23,7 @@ const router = createRouter({
     { path: '/suppliers', component: SupplierList, meta: { requiresAuth: true } },
     { path: '/suppliers/:id', component: SupplierDetail, meta: { requiresAuth: true } },
     { path: '/members', component: Members, meta: { requiresAuth: true } },
+    { path: '/invoices', component: InvoiceWorkspace, meta: { requiresAuth: true } },
   ],
 })
 

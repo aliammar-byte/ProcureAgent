@@ -18,6 +18,7 @@ async function logout() {
         <RouterLink v-if="auth.session" to="/requisitions/new">New requisition</RouterLink>
         <RouterLink v-if="auth.session" to="/suppliers">Suppliers</RouterLink>
         <RouterLink v-if="auth.session" to="/members">Members</RouterLink>
+        <RouterLink v-if="auth.session" to="/invoices">Invoices</RouterLink>
         <RouterLink v-if="!auth.session" to="/login">Log in</RouterLink>
         <RouterLink v-if="!auth.session" class="nav-cta" to="/register">Get started</RouterLink>
         <button v-if="auth.session" class="text-button" @click="logout">Log out</button>

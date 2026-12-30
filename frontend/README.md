@@ -13,6 +13,7 @@ Procurement requests need a clear place to begin and a visible status. This fron
 - Requisition draft form, detail view, and submission action.
 - Supplier directory, registration PDF review, activation, and suspension views.
 - Organization invitation acceptance and owner member management.
+- Finance invoice approval and credit note recording for existing purchase orders.
 - Loading, empty, and API error states.
 
 ## Stack and architecture

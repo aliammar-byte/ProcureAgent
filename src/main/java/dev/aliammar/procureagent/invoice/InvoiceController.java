@@ -31,6 +31,13 @@ public class InvoiceController {
         return service.detail(organizationId, (UUID) authentication.getPrincipal(), orderId, id);
     }
 
+    @GetMapping
+    public java.util.List<Map<String, Object>> list(Authentication authentication,
+                                                    @PathVariable UUID organizationId,
+                                                    @PathVariable UUID orderId) {
+        return service.list(organizationId, (UUID) authentication.getPrincipal(), orderId);
+    }
+
     @PostMapping("/{id}/credits")
     public Map<String, Object> credit(Authentication authentication, @PathVariable UUID organizationId,
                                       @PathVariable UUID orderId, @PathVariable UUID id,
